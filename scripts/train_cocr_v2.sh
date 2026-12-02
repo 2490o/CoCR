@@ -1,12 +1,4 @@
-# Train CoCR-v2 on Intent3D (ScanIntend).
-#   DATA_ROOT=/path/to/data_root sh scripts/train_cocr_v2.sh
-# Optional: GPUS=0,1 NGPU=2 BS=8 PORT=29500 EXP_ID=cocr_v2 LOG_DIR=./output/ EXTRA="..."
-# Total batch size = NGPU x BS = 16 (2 x 8 by default; use NGPU=4 BS=4 on four GPUs).
-# Checkpoints and log.txt go to ${LOG_DIR}/scanintend/${EXP_ID}/ ; ckpt_best.pth is selected by
-# val AP@0.5 with gamma = 0.5 (the first value of --qhead_weights), as in our run.
-# Variants via EXTRA / flags:
-#   qhead only (no CoCR):       remove the --use_cocr ... --cocr_fuse_weights lines
-#   CoCR without stop-gradient: remove --cocr_detach
+# DATA_ROOT=/path/to/data_root GPUS=0,1 sh scripts/train_cocr_v2.sh
 export NCCL_P2P_DISABLE="1"
 export NCCL_IB_DISABLE="1"
 

@@ -251,6 +251,7 @@ class TrainTester(BaseTrainTester):
                 use_icp=not args.cocr_no_icp, use_icg=not args.cocr_no_icg,
                 use_cvfa=not args.cocr_no_cvfa, use_prune=not args.cocr_no_prune,
                 detach_aux=getattr(args, 'cocr_detach', False),
+                cons_e2e=getattr(args, 'cocr_cons_e2e', False),
             ) if getattr(args, 'use_cocr', False) else None,
             use_qhead=getattr(args, 'use_qhead', False),
         )
@@ -297,12 +298,22 @@ class TrainTester(BaseTrainTester):
             for iou_thresh in args.ap_iou_thresholds  # [0.25, 0.50]
         ]
 
-        # CoCR: evaluate several fusion weights in one pass; the first is the main one
-        # score configs (CoCR fuse weight, IoU-quality weight); the first is the main one (ckpt selection)
-        fuse_weights = list(args.cocr_fuse_weights) if getattr(args, 'use_cocr', False) else [0.0]
+        # score configs (CoCR fuse weight, IoU-quality weight, Step 4 graph weight, Step 4 selection weight);
+        # the first value of each list gives the main config (checkpoint selection)
+        use_cocr = getattr(args, 'use_cocr', False)
+        fuse_weights = list(args.cocr_fuse_weights) if use_cocr else [0.0]
         qiou_weights = list(args.qhead_weights) if getattr(args, 'use_qhead', False) else [0.0]
-        main_fw, main_qw = fuse_weights[0], qiou_weights[0]
-        cfgs = [(fw, main_qw) for fw in fuse_weights[1:]] + [(main_fw, qw) for qw in qiou_weights[1:]]
+        graph_weights = list(args.cocr_graph_weights) if use_cocr else [0.0]
+        select_weights = list(args.cocr_select_weights) if use_cocr else [0.0]
+        main_cfg = (fuse_weights[0], qiou_weights[0], graph_weights[0], select_weights[0])
+        main_fw, main_qw, main_gw, main_sw = main_cfg
+        cfgs = [(fw, main_qw, main_gw, main_sw) for fw in fuse_weights[1:]] + \
+               [(main_fw, qw, gw, sw) for qw in qiou_weights for gw in graph_weights for sw in select_weights]
+        cfgs = [c for i, c in enumerate(cfgs) if c != main_cfg and c not in cfgs[:i]]
+
+        def tag(c):
+            t = f'fuse={c[0]} qiou={c[1]}'
+            return t + (f' graph={c[2]} select={c[3]}' if use_cocr else '')
         extra_eval = {
             cfg: (GroundingEvaluator(only_root=False, thresholds=[0.25, 0.5], prefixes=prefixes),
                   [APCalculator(t) for t in args.ap_iou_thresholds])
@@ -325,9 +336,11 @@ class TrainTester(BaseTrainTester):
 
                     # 拿本进程（未all_gather）的预测/gt
                     batch_pred_box, batch_pred_conf, batch_gt, batch_gt_mask = \
-                        evaluator.evaluate(end_points, prefix, fuse_weight=main_fw, qiou_weight=main_qw)
-                    for (fw, qw), (ev_fw, ap_list_fw) in extra_eval.items():
-                        pb, pc, gb, gm = ev_fw.evaluate(end_points, prefix, fuse_weight=fw, qiou_weight=qw)
+                        evaluator.evaluate(end_points, prefix, fuse_weight=main_fw, qiou_weight=main_qw,
+                                           graph_weight=main_gw, select_weight=main_sw)
+                    for (fw, qw, gw, sw), (ev_fw, ap_list_fw) in extra_eval.items():
+                        pb, pc, gb, gm = ev_fw.evaluate(end_points, prefix, fuse_weight=fw, qiou_weight=qw,
+                                                        graph_weight=gw, select_weight=sw)
                         pb, pc, gb, gm = gather_tensor(pb), gather_tensor(pc), gather_tensor(gb), gather_tensor(gm)
                         if dist.get_rank() == 0:
                             for apc in ap_list_fw:
@@ -422,14 +435,14 @@ class TrainTester(BaseTrainTester):
                                                batch_gt_allgpu, batch_gt_mask_allgpu)
 
         evaluator.synchronize_between_processes()
-        for (fw, qw), (ev_fw, ap_list_fw) in extra_eval.items():
+        for cfg, (ev_fw, ap_list_fw) in extra_eval.items():
             ev_fw.synchronize_between_processes()
             if dist.get_rank() == 0:
                 a25 = ev_fw.dets[("last_", 0.25, 'top1_acc')] / max(ev_fw.gts[("last_", 0.25, 'top1_acc')], 1)
                 a50 = ev_fw.dets[("last_", 0.5, 'top1_acc')] / max(ev_fw.gts[("last_", 0.5, 'top1_acc')], 1)
                 aps = [apc.compute_metrics() for apc in ap_list_fw]
                 self.logger.info(
-                    f'[score fuse={fw} qiou={qw}] Top1-Acc@0.25 {a25:.4f} Top1-Acc@0.5 {a50:.4f} '
+                    f'[score {tag(cfg)}] Top1-Acc@0.25 {a25:.4f} Top1-Acc@0.5 {a50:.4f} '
                     f'AP@0.25 {aps[0]:.4f} AP@0.5 {aps[1]:.4f}'
                 )
         APs = []
@@ -443,7 +456,7 @@ class TrainTester(BaseTrainTester):
                 self.tensorboard.item["val_score"]["top1_acc_0.5"] = c_50
             print('=====================>', f'{prefixes[0]} Top1-Acc: 0.25: {c_25}, 0.5: {c_50}',
                   '<=====================')
-            self.logger.info(f'[main fuse={main_fw} qiou={main_qw}] Top1-Acc@0.25 {c_25:.4f} Top1-Acc@0.5 {c_50:.4f}')
+            self.logger.info(f'[main {tag(main_cfg)}] Top1-Acc@0.25 {c_25:.4f} Top1-Acc@0.5 {c_50:.4f}')
 
             if not (args.eval_val or args.eval_test):
                 # tensorboard

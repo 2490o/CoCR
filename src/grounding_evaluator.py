@@ -94,7 +94,7 @@ class GroundingEvaluator:
                     merged_predictions[key] += p[key]
             self.gts = merged_predictions
 
-    def evaluate(self, end_points, prefix, fuse_weight=0.0, qiou_weight=0.0):
+    def evaluate(self, end_points, prefix, fuse_weight=0.0, qiou_weight=0.0, graph_weight=0.0, select_weight=0.0):
         """
         Evaluate bounding box IoU by semantic alignment.
 
@@ -103,6 +103,10 @@ class GroundingEvaluator:
             prefix (str): layer name
             fuse_weight (float): CoCR fusion, conf = sem_score * (Q * g_q) ** fuse_weight
             qiou_weight (float): IoU-quality fusion, conf *= sigmoid(qiou_logit) ** qiou_weight
+            graph_weight (float): CoCR Step 4, conf *= (g_rel + 1e-3) ** graph_weight, g_rel = graph score of the
+                detected candidate the box overlaps most (IoU >= 0.25) relative to the best in the scene
+            select_weight (float): CoCR Step 4 selection, the box maximising conf * (g_rel + 1e-3) ** select_weight
+                takes the top score of the scene
         """
         # step get the position label and GT box 
         positive_map, gt_bboxes = self._parse_gt(end_points)    
@@ -149,6 +153,25 @@ class GroundingEvaluator:
             ikey = f'{prefix}qiou_logit'
             if qiou_weight > 0 and ikey in end_points:
                 scores = scores * torch.sigmoid(end_points[ikey][bid].unsqueeze(0)) ** qiou_weight
+            gkey = 'cocr_det_logpN'
+            if (graph_weight > 0 or select_weight > 0) and gkey in end_points:
+                dvalid = end_points['all_detected_bbox_label_mask'][bid].bool()
+                grel = torch.zeros_like(scores[0])
+                if dvalid.any():
+                    det = end_points['all_detected_boxes'][bid][dvalid]
+                    io, _ = _iou3d_par(box_cxcyczwhd_to_xyzxyz(pred_bbox[bid]),
+                                       box_cxcyczwhd_to_xyzxyz(det))  # (Q, M)
+                    mx, j = io.max(1)
+                    lp = end_points[gkey][bid][dvalid]
+                    grel = torch.where(mx >= 0.25, torch.exp(lp[j] - lp.max()), grel)
+                if graph_weight > 0:
+                    scores = scores * (grel.unsqueeze(0) + 1e-3) ** graph_weight
+                if select_weight > 0:
+                    sel = scores * (grel.unsqueeze(0) + 1e-3) ** select_weight
+                    i_top, i_sel = int(scores[0].argmax()), int(sel[0].argmax())
+                    if i_top != i_sel:
+                        scores = scores.clone()
+                        scores[0, i_top], scores[0, i_sel] = scores[0, i_sel].clone(), scores[0, i_top].clone()
 
             # 10 predictions per gt box
             top = scores.argsort(1, True) # the index of descending

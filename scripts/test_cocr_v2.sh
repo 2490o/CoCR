@@ -1,8 +1,4 @@
-# Evaluate a CoCR-v2 checkpoint on the val or test split (single GPU).
-#   DATA_ROOT=/path/to/data_root CKPT=/path/to/ckpt_best.pth SPLIT=test sh scripts/test_cocr_v2.sh
-# Optional: GPU=0 PORT=29501 OUT_ID=cocr_v2_eval_test LOG_DIR=./output/
-# The "IOU THRESH ... AP" lines and the [main ...] Top1 line use gamma = 0.35 (final setting);
-# an extra [score fuse=0.0 qiou=0.0] line reports the scores without IoU-quality re-scoring.
+# DATA_ROOT=/path/to/data_root CKPT=/path/to/ckpt.pth SPLIT=test GPU=0 sh scripts/test_cocr_v2.sh
 export NCCL_P2P_DISABLE="1"
 export NCCL_IB_DISABLE="1"
 
@@ -11,7 +7,7 @@ CKPT=${CKPT:?set CKPT to the checkpoint path}
 SPLIT=${SPLIT:-test}
 GPU=${GPU:-0}
 PORT=${PORT:-29501}
-OUT_ID=${OUT_ID:-cocr_v2_eval_${SPLIT}}
+OUT_ID=${OUT_ID:-cocr_eval_${SPLIT}}
 LOG_DIR=${LOG_DIR:-./output/}
 
 CUDA_VISIBLE_DEVICES=${GPU} python -m torch.distributed.launch \
@@ -26,7 +22,7 @@ CUDA_VISIBLE_DEVICES=${GPU} python -m torch.distributed.launch \
     --detect_intermediate \
     --use_soft_token_loss --use_contrastive_align \
     --use_cocr --cocr_steps 4 --cocr_iters 2 --cocr_theta 0.2 --cocr_detach \
-    --cocr_fuse_weights 0.0 \
+    --cocr_fuse_weights 0.0 --cocr_graph_weights 0.02 --cocr_select_weights 0.25 \
     --use_qhead --qhead_w 1.0 --qhead_weights 0.35 0.0 \
     --log_dir ${LOG_DIR} \
     --exp_id "${OUT_ID}" \

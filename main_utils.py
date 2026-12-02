@@ -88,6 +88,7 @@ def parse_option():
                         help='for step scheduler. decay rate for lr')
     parser.add_argument('--clip_norm', default=0.1, type=float,
                         help='gradient clipping max norm')
+    parser.add_argument('--accum_steps', default=1, type=int, help='gradient accumulation steps')
     parser.add_argument('--bn_momentum', type=float, default=0.1)
     parser.add_argument('--syncbn', action='store_true')
     parser.add_argument('--warmup-epoch', type=int, default=-1)
@@ -106,6 +107,8 @@ def parse_option():
     )
     parser.add_argument('--print_freq', type=int, default=10)  # batch-wise
     parser.add_argument('--save_freq', type=int, default=10)  # epoch-wise
+    parser.add_argument('--save_sel', action='store_true',
+                        help='also keep ckpt_sel.pth, the epoch with the highest val AP@0.25 + AP@0.5')
     parser.add_argument('--val_freq', type=int, default=5)  # epoch-wise
 
     # others
@@ -135,6 +138,8 @@ def parse_option():
     # CoCR's auxiliary losses train only CoCR's own heads (no gradient into the shared network);
     # CVFA's feature refinement stays in the forward path and is trained by the main loss.
     parser.add_argument('--cocr_detach', action='store_true')
+    # with --cocr_detach, the consistency loss still reaches the CVFA-refined features (end-to-end)
+    parser.add_argument('--cocr_cons_e2e', action='store_true')
     parser.add_argument('--cocr_w_icp', type=float, default=1.0)
     parser.add_argument('--cocr_w_icg', type=float, default=1.0)
     parser.add_argument('--cocr_w_prune', type=float, default=0.1)
@@ -143,6 +148,11 @@ def parse_option():
     parser.add_argument('--cocr_fuse_weights', type=float, nargs='+', default=[0.0, 0.25, 0.5, 1.0],
                         help='eval: conf = sem_score * (Q * g_q)^lambda for each lambda; '
                              'the first one is used for checkpoint selection')
+    parser.add_argument('--cocr_graph_weights', type=float, nargs='+', default=[0.0],
+                        help='eval, Step 4: conf *= (g_rel + 1e-3)^lambda for each lambda; the first one is main')
+    parser.add_argument('--cocr_select_weights', type=float, nargs='+', default=[0.0],
+                        help='eval, Step 4 selection: the box maximising conf * (g_rel + 1e-3)^w becomes the '
+                             'top-1 box; the first one is main')
     parser.add_argument('--use_qhead', action='store_true', help='IoU-quality head on decoder queries')
     parser.add_argument('--qhead_w', type=float, default=1.0)
     parser.add_argument('--qhead_weights', type=float, nargs='+', default=[0.5, 0.0, 0.25, 1.0],
@@ -476,6 +486,16 @@ class BaseTrainTester:
                         best_ap_50 = ap_50
                         save_checkpoint(args, epoch, model, optimizer, scheduler, 
                                         best_ap_25=ap_25, best_ap_50=ap_50, name='best')
+                    if args.save_sel:
+                        sel_path = os.path.join(args.log_dir, 'ckpt_sel.pth')
+                        prev = -1.0
+                        if os.path.isfile(sel_path):
+                            c = torch.load(sel_path, map_location='cpu')
+                            prev = c['best_ap_25'] + c['best_ap_50']
+                            del c
+                        if ap_25 + ap_50 > prev:
+                            save_checkpoint(args, epoch, model, optimizer, scheduler,
+                                            best_ap_25=ap_25, best_ap_50=ap_50, name='sel')
                     
                     
         # Training is over
@@ -560,16 +580,18 @@ class BaseTrainTester:
                 end_points, criterion, set_criterion, args
             )
 
-            optimizer.zero_grad()
-            loss.backward()
+            accum = max(1, args.accum_steps)
+            if batch_idx % accum == 0:
+                optimizer.zero_grad()
+            (loss / accum).backward()
 
-            if args.clip_norm > 0:
-                grad_total_norm = torch.nn.utils.clip_grad_norm_(
-                    model.parameters(), args.clip_norm
-                )
-                stat_dict['grad_norm'] = grad_total_norm
-            
-            optimizer.step()
+            if (batch_idx + 1) % accum == 0:
+                if args.clip_norm > 0:
+                    grad_total_norm = torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), args.clip_norm
+                    )
+                    stat_dict['grad_norm'] = grad_total_norm
+                optimizer.step()
             scheduler.step()
 
             # Accumulate statistics and print out

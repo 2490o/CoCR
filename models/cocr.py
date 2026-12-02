@@ -85,13 +85,14 @@ class _FuncCrossAttention(nn.Module):
 class CoCR(nn.Module):
     def __init__(self, d_model=288, vocab_dir='data/cocr', num_steps=4, num_iters=2,
                  prune_theta=0.2, use_icp=True, use_icg=True, use_cvfa=True, use_prune=True,
-                 detach_aux=False):
+                 detach_aux=False, cons_e2e=False):
         super().__init__()
         # detach_aux: inputs from the shared network are detached wherever they only feed CoCR's
         # auxiliary scores/losses (text for ICP, refined features for the graph re-estimation and
         # consistency, decoder queries for QFS). Those losses repeat the main loss's target-selection
         # signal and otherwise shift shared capacity away from box localisation.
         self.detach_aux = detach_aux
+        self.cons_e2e = cons_e2e
         fe = torch.from_numpy(np.load(os.path.join(vocab_dir, 'func_text_emb.npy'))).float()
         prior = torch.from_numpy(np.load(os.path.join(vocab_dir, 'cat_func_prior.npy'))).float()
         self.K = fe.shape[0]
@@ -220,7 +221,8 @@ class CoCR(nn.Module):
             # dependency-weighted consistency (Eq.11-12), weights detached
             a = (pn * p_func.unsqueeze(1)) * valid.float()
             a = (a / a.sum(dim=(1, 2), keepdim=True).clamp(min=1e-8)).detach()
-            cos = self._cos(vk, self.func_key_vis(func).unsqueeze(0))
+            vk_cons = self.vis_key(v) if (self.detach_aux and self.cons_e2e) else vk
+            cos = self._cos(vk_cons, self.func_key_vis(func).unsqueeze(0))
             cons_loss = (a * (1 - cos)).sum(dim=(1, 2)).mean()
             detected_feats = v
 
