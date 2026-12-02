@@ -23,7 +23,7 @@ CUDA_VISIBLE_DEVICES=${GPU} python -m torch.distributed.launch \
     --use_soft_token_loss --use_contrastive_align \
     --use_cocr --cocr_steps 4 --cocr_iters 2 --cocr_theta 0.2 --cocr_detach \
     --cocr_fuse_weights 0.0 --cocr_graph_weights 0.02 --cocr_select_weights 0.25 \
-    --use_qhead --qhead_w 1.0 --qhead_weights 0.35 0.0 \
+    --use_qhead --qhead_w 1.0 --qhead_weights 0.35 \
     --log_dir ${LOG_DIR} \
     --exp_id "${OUT_ID}" \
     --tensorboard ${LOG_DIR}/tensorboard/ \

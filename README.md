@@ -71,7 +71,7 @@ DATA_ROOT=[DATA_ROOT] CKPT=./output/scanintend/cocr_v2/ckpt_best.pth SPLIT=val G
 DATA_ROOT=[DATA_ROOT] CKPT=./output/scanintend/cocr_v2/ckpt_best.pth SPLIT=test GPU=0 sh scripts/test_cocr_v2.sh
 ```
 
-The `IOU THRESH: 0.25 / 0.5, AP` lines and the `[main fuse=0.0 qiou=0.35]` Top-1 line give the final results. The `[score fuse=0.0 qiou=0.0]` line reports the same model without IoU-quality re-scoring.
+The `IOU THRESH: 0.25 / 0.5, AP` lines and the `[main fuse=0.0 qiou=0.35]` Top-1 line give the final results.
 
 ## Acknowledgements
 
