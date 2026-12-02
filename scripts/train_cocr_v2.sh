@@ -9,6 +9,7 @@ BS=${BS:-8}
 PORT=${PORT:-29500}
 EXP_ID=${EXP_ID:-cocr_v2}
 LOG_DIR=${LOG_DIR:-./output/}
+NUM_WORKERS=${NUM_WORKERS:-8}
 EXTRA=${EXTRA:-}
 
 CUDA_VISIBLE_DEVICES=${GPUS} python -m torch.distributed.launch \
@@ -22,13 +23,13 @@ CUDA_VISIBLE_DEVICES=${GPUS} python -m torch.distributed.launch \
     --dataset scanintend --test_dataset scanintend \
     --detect_intermediate \
     --use_soft_token_loss --use_contrastive_align \
-    --use_cocr --cocr_steps 4 --cocr_iters 2 --cocr_theta 0.2 --cocr_detach \
-    --cocr_fuse_weights 0.0 \
-    --use_qhead --qhead_w 1.0 --qhead_weights 0.5 0.0 0.25 0.35 \
+    --use_cocr --cocr_steps 4 --cocr_iters 2 --cocr_theta 0.2 --cocr_detach --cocr_paper_loss_epoch 75 \
+    --cocr_fuse_weights 0.0 --cocr_graph_weights 0.02 --cocr_select_weights 0.25 \
+    --use_qhead --qhead_w 1.0 --qhead_weights 0.35 0.0 0.25 0.5 \
     ${EXTRA} \
     --log_dir ${LOG_DIR} \
     --exp_id "${EXP_ID}" \
     --tensorboard ${LOG_DIR}/tensorboard/ \
     --pp_checkpoint ${DATA_ROOT}/gf_detector_l6o256.pth \
     --butd --self_attend --augment_det \
-    --max_epoch 130 --eval_batch_size 16 --num_workers 8 --num_target 50
+    --max_epoch 89 --eval_batch_size 16 --num_workers ${NUM_WORKERS} --num_target 50

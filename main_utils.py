@@ -88,7 +88,6 @@ def parse_option():
                         help='for step scheduler. decay rate for lr')
     parser.add_argument('--clip_norm', default=0.1, type=float,
                         help='gradient clipping max norm')
-    parser.add_argument('--accum_steps', default=1, type=int, help='gradient accumulation steps')
     parser.add_argument('--bn_momentum', type=float, default=0.1)
     parser.add_argument('--syncbn', action='store_true')
     parser.add_argument('--warmup-epoch', type=int, default=-1)
@@ -107,8 +106,6 @@ def parse_option():
     )
     parser.add_argument('--print_freq', type=int, default=10)  # batch-wise
     parser.add_argument('--save_freq', type=int, default=10)  # epoch-wise
-    parser.add_argument('--save_sel', action='store_true',
-                        help='also keep ckpt_sel.pth, the epoch with the highest val AP@0.25 + AP@0.5')
     parser.add_argument('--val_freq', type=int, default=5)  # epoch-wise
 
     # others
@@ -140,6 +137,8 @@ def parse_option():
     parser.add_argument('--cocr_detach', action='store_true')
     # with --cocr_detach, the consistency loss still reaches the CVFA-refined features (end-to-end)
     parser.add_argument('--cocr_cons_e2e', action='store_true')
+    parser.add_argument('--cocr_paper_loss_epoch', type=int, default=0,
+                        help='from this epoch on, use --cocr_cons_e2e and no QFS loss (0 = off)')
     parser.add_argument('--cocr_w_icp', type=float, default=1.0)
     parser.add_argument('--cocr_w_icg', type=float, default=1.0)
     parser.add_argument('--cocr_w_prune', type=float, default=0.1)
@@ -406,18 +405,21 @@ class BaseTrainTester:
             broadcast_buffers=False, find_unused_parameters=False
         )
 
-        best_ap_50 = 0
+        best_ap = 0
         # Check for a checkpoint
         if args.checkpoint_path:
             assert os.path.isfile(args.checkpoint_path)
-            _, best_ap_50 = load_checkpoint(args, model, optimizer, scheduler)
+            ap_25, ap_50 = load_checkpoint(args, model, optimizer, scheduler)
+            best_ap = ap_25 + ap_50
             # ckpt_last stores that epoch's AP, not the best so far: keep ckpt_best from being
             # overwritten by a worse epoch after a resume.
             best_path = os.path.join(args.log_dir, 'ckpt_best.pth')
             if not args.eval and os.path.isfile(best_path) and \
                     os.path.abspath(best_path) != os.path.abspath(args.checkpoint_path):
-                best_ap_50 = max(best_ap_50, torch.load(best_path, map_location='cpu')['best_ap_50'])
-                print(f'--- best_ap_50 so far (from ckpt_best): {best_ap_50:.4f} ---')
+                c = torch.load(best_path, map_location='cpu')
+                best_ap = max(best_ap, c['best_ap_25'] + c['best_ap_50'])
+                del c
+                print(f'--- best AP@0.25 + AP@0.5 so far (from ckpt_best): {best_ap:.4f} ---')
 
         # ##############################################
         # NOTE [eval-only] Just eval and end execution #
@@ -436,6 +438,9 @@ class BaseTrainTester:
         print("Training and validation.....................")
         for epoch in range(args.start_epoch, args.max_epoch + 1):
             train_loader.sampler.set_epoch(epoch)
+            if getattr(args, 'use_cocr', False) and 0 < args.cocr_paper_loss_epoch <= epoch:
+                model.module.cocr.cons_e2e = True
+                set_criterion.cocr_weights['query'] = 0.0
             tic = time.time()
 
             # train *
@@ -482,20 +487,10 @@ class BaseTrainTester:
                     save_checkpoint(args, epoch, model, optimizer, scheduler, 
                                     best_ap_25=ap_25, best_ap_50=ap_50, name='last')
                     
-                    if ap_50 >= best_ap_50:
-                        best_ap_50 = ap_50
+                    if ap_25 + ap_50 >= best_ap:
+                        best_ap = ap_25 + ap_50
                         save_checkpoint(args, epoch, model, optimizer, scheduler, 
                                         best_ap_25=ap_25, best_ap_50=ap_50, name='best')
-                    if args.save_sel:
-                        sel_path = os.path.join(args.log_dir, 'ckpt_sel.pth')
-                        prev = -1.0
-                        if os.path.isfile(sel_path):
-                            c = torch.load(sel_path, map_location='cpu')
-                            prev = c['best_ap_25'] + c['best_ap_50']
-                            del c
-                        if ap_25 + ap_50 > prev:
-                            save_checkpoint(args, epoch, model, optimizer, scheduler,
-                                            best_ap_25=ap_25, best_ap_50=ap_50, name='sel')
                     
                     
         # Training is over
@@ -580,18 +575,16 @@ class BaseTrainTester:
                 end_points, criterion, set_criterion, args
             )
 
-            accum = max(1, args.accum_steps)
-            if batch_idx % accum == 0:
-                optimizer.zero_grad()
-            (loss / accum).backward()
+            optimizer.zero_grad()
+            loss.backward()
 
-            if (batch_idx + 1) % accum == 0:
-                if args.clip_norm > 0:
-                    grad_total_norm = torch.nn.utils.clip_grad_norm_(
-                        model.parameters(), args.clip_norm
-                    )
-                    stat_dict['grad_norm'] = grad_total_norm
-                optimizer.step()
+            if args.clip_norm > 0:
+                grad_total_norm = torch.nn.utils.clip_grad_norm_(
+                    model.parameters(), args.clip_norm
+                )
+                stat_dict['grad_norm'] = grad_total_norm
+            
+            optimizer.step()
             scheduler.step()
 
             # Accumulate statistics and print out
